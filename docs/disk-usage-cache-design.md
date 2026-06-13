@@ -90,9 +90,11 @@ CachedScanner(
 )
 ```
 
-`CachedScanner.scan(root, max_depth, file_filter, kind, apparent)` returns an
-`Entry` tree identical in shape to `Scanner.scan`, so `cli.py` and the renderers
-are unchanged apart from choosing which scanner to construct.
+`CachedScanner.scan(root, max_depth, apparent)` returns an `Entry` tree identical
+in shape to `Scanner.scan`, so `cli.py` and the renderers are unchanged apart from
+choosing which scanner to construct. Name and type filtering are not cache
+concerns: they are applied after reconstruction by the existing selection layer
+(`collect_matches` / `filter_tree_by_kind`), which never affects sizes.
 
 ### Why reuse the observer to populate the cache
 
@@ -138,12 +140,12 @@ CREATE INDEX entries_devino ON entries(st_dev, st_ino);
 ```
 
 The cache stores **raw per-entry facts** (both block and apparent size, mtime,
-inode, structure), so it is independent of query parameters. Aggregation under a
-given `(file_filter, kind, apparent)` is recomputed in memory from cached rows,
-which is I/O-free and fast. The `agg_*` columns are a precomputed fast path for
-the common unfiltered query so rendering reads only the requested depth's rows;
-filtered queries recompute from raw descendants. Property to hold in tests: a
-cache-reconstructed tree equals a fresh `Scanner` result for the same parameters.
+inode, structure), so it is independent of how results are later displayed.
+Reconstruction reads the rows under a root down to the requested depth and uses
+the stored `agg_*` columns so sizes need no recomputation. Name and type
+filtering happen afterward in the selection layer, never against the cache.
+Property to hold in tests: a cache-reconstructed tree equals a fresh `Scanner`
+result for the same `(depth, apparent)`.
 
 ## Invalidation / TTL state machine
 
@@ -286,10 +288,33 @@ Total ~7-10 sittings, front-loaded on the FSEvents spike so the riskiest
 assumption is validated before the surrounding machinery is built. No
 wall-clock-bound work (the cold full scan is ~15s, negligible).
 
+## Spike outcome (step 1, validated)
+
+A standalone spike confirmed the assumptions this design rests on, using
+`pyobjc-framework-FSEvents` on a real temp tree:
+
+- Reading the device UUID (`FSEventsCopyUUIDForDevice`) and the current event id
+  (`FSEventsGetCurrentEventId`) works as expected.
+- `sinceWhen` replay delivers historical events for all three change kinds:
+  structural add, **in-place content modification** (reported as `ItemModified`,
+  which is the content-change detection the design depends on), and removal.
+- `HistoryDone` reliably marks the end of the historical replay.
+- A clean replay reports no `MustScanSubDirs`/dropped flags, so the full-scan
+  trigger stays correctly off.
+
+Two implementation notes carried forward:
+
+- pyobjc delivers event paths as `bytes`; decode with `os.fsdecode`.
+- Flags are coalesced and advisory (a path created before the baseline and
+  removed after showed `Created|Removed|Modified` merged), so the delta apply
+  must **re-stat each changed path** for ground truth rather than infer state
+  from flags. This matches the planned reconciliation step.
+
+Resolved: **pyobjc**, not `ctypes`. The binding is concise and complete, and the
+dependency is darwin-only via an environment marker.
+
 ## Open questions
 
-- pyobjc vs a thin `ctypes` binding for FSEvents. pyobjc is faster to write and
-  read; `ctypes` avoids a dependency. The spike settles this.
 - Whether to ship the amortized per-entry re-verification variant (re-stat the
   oldest N% each run) as an alternative to the global TTL. Deferred unless the
   periodic full scan proves disruptive in practice.

@@ -41,6 +41,21 @@ def populate(root: Path) -> None:
     write(sub / "mod.py", 300)
 
 
+def build_venvs(root: Path) -> None:
+    """
+    Create two projects, each with a populated .venv directory.
+
+    Parameters
+    ----------
+    root : Path
+        Directory to populate.
+    """
+    for project in ("alpha", "beta"):
+        venv = root / project / ".venv"
+        venv.mkdir(parents=True)
+        write(venv / "big.bin", 1_000_000)
+
+
 def test_help_exits_cleanly():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
@@ -55,13 +70,17 @@ def test_flat_listing(tmp_path):
     assert "pkg" in result.output
 
 
-def test_name_filter(tmp_path):
-    populate(tmp_path)
-    result = runner.invoke(app, [str(tmp_path), "--name", r"\.py$"])
+def test_name_search_lists_matching_dirs_with_full_size(tmp_path):
+    build_venvs(tmp_path)
+    result = runner.invoke(app, [str(tmp_path), "--type", "dir", "--name", r"^\.venv$"])
     assert result.exit_code == 0
-    assert "main.py" in result.output
-    # The .txt file is filtered out.
-    assert "notes.txt" not in result.output
+    # Both .venv directories are found, shown by path.
+    assert "alpha/.venv" in result.output
+    assert "beta/.venv" in result.output
+    # Regression: the size reflects the full .venv contents (~1 MB), not a single
+    # 4 KiB block. The byte total formats to a MiB-scale figure.
+    assert "MiB" in result.output
+    assert "4.0 KiB" not in result.output
 
 
 def test_type_dir_lists_only_directories(tmp_path):

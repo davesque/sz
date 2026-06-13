@@ -13,8 +13,7 @@ import logging
 import os
 from pathlib import Path
 
-from sz.core.filters import EntryFilter
-from sz.core.model import Entry, EntryKind
+from sz.core.model import Entry
 from sz.core.observer import ScanObserver
 
 logger = logging.getLogger(__name__)
@@ -24,10 +23,14 @@ class Scanner:
     """
     Recursive disk-usage scanner.
 
-    Directory sizes are always computed from a full recursive walk so they match
-    real disk usage, regardless of ``max_depth``. ``max_depth`` only bounds how
-    deep the returned :class:`Entry` tree is *materialized* for display; deeper
-    levels still contribute to their ancestors' sizes.
+    Builds a tree of entries with full recursive directory sizes. Display
+    concerns (which entries to show, name and type filtering) live in the
+    selection layer, not here: a scan always sums every file, so reported sizes
+    are never affected by how the results are later filtered.
+
+    ``max_depth`` only bounds how deep the returned :class:`Entry` tree is
+    materialized for display; deeper levels still contribute to their ancestors'
+    sizes.
 
     Parameters
     ----------
@@ -35,14 +38,6 @@ class Scanner:
         How many levels of children to materialize. ``1`` keeps the root's
         immediate children (a flat listing); ``None`` materializes the whole
         tree.
-    file_filter : EntryFilter or None
-        If given, only matching files contribute to sizes, and directories with
-        no matching content are pruned from the output. Use this to scope by
-        filename, including by extension via a suitable regex.
-    kind : EntryKind
-        Which kinds of entry to show in the output. Directory sizes are always
-        computed from their files; this only controls which entries are listed,
-        so ``EntryKind.DIR`` yields a directory-only view with accurate sizes.
     follow_symlinks : bool
         Whether to follow symlinked directories during traversal. Off by default
         to avoid cycles; a symlink is then counted as its own (link) size.
@@ -57,15 +52,11 @@ class Scanner:
     def __init__(
         self,
         max_depth: int | None = 1,
-        file_filter: EntryFilter | None = None,
-        kind: EntryKind = EntryKind.ALL,
         follow_symlinks: bool = False,
         apparent_size: bool = False,
         observer: ScanObserver | None = None,
     ) -> None:
         self.max_depth = max_depth
-        self.file_filter = file_filter
-        self.kind = kind
         self.follow_symlinks = follow_symlinks
         self.apparent_size = apparent_size
         self.observer = observer
@@ -133,64 +124,28 @@ class Scanner:
                     logger.warning("cannot stat %s: %s", dir_entry.path, exc)
                     continue
 
+                child_path = Path(dir_entry.path)
                 if is_dir:
-                    sub_total, sub_children = self._walk(
-                        Path(dir_entry.path), depth + 1
-                    )
-                    total += sub_total
-                    if self.observer is not None:
-                        self.observer.entry_scanned(
-                            Path(dir_entry.path), is_dir=True, size=sub_total
-                        )
-                    show = self.kind in (EntryKind.ALL, EntryKind.DIR)
-                    if materialize and show and not self._prune(sub_total):
-                        children.append(
-                            Entry(
-                                path=Path(dir_entry.path),
-                                size=sub_total,
-                                is_dir=True,
-                                children=sub_children,
-                            )
-                        )
+                    size, sub_children = self._walk(child_path, depth + 1)
                 else:
-                    if (
-                        self.file_filter is not None
-                        and not self.file_filter.matches_file(dir_entry.name)
-                    ):
-                        continue
                     size = self._entry_size(dir_entry)
-                    total += size
-                    if self.observer is not None:
-                        self.observer.entry_scanned(
-                            Path(dir_entry.path), is_dir=False, size=size
+                    sub_children = []
+
+                total += size
+                if self.observer is not None:
+                    self.observer.entry_scanned(child_path, is_dir=is_dir, size=size)
+                if materialize:
+                    children.append(
+                        Entry(
+                            path=child_path,
+                            size=size,
+                            is_dir=is_dir,
+                            children=sub_children,
                         )
-                    show = self.kind in (EntryKind.ALL, EntryKind.FILE)
-                    if materialize and show:
-                        children.append(
-                            Entry(path=Path(dir_entry.path), size=size, is_dir=False)
-                        )
+                    )
 
         children.sort(key=lambda e: e.size, reverse=True)
         return total, children
-
-    def _prune(self, size: int) -> bool:
-        """
-        Decide whether a directory should be omitted from the output.
-
-        Empty directories are kept during a normal scan but hidden when a filter
-        is active, so filtered results show only paths with matching content.
-
-        Parameters
-        ----------
-        size : int
-            The directory's recursive matching size.
-
-        Returns
-        -------
-        bool
-            True if the directory should be pruned.
-        """
-        return self.file_filter is not None and size == 0
 
     def _entry_size(self, dir_entry: os.DirEntry[str]) -> int:
         """

@@ -7,8 +7,15 @@ presentation-free so other front ends (e.g. a TUI) can reuse it.
 """
 
 from sz.render.format import human_size
+from sz.render.matches import MatchesRenderer
 from sz.render.progress import RichScanProgress
 from sz.render.table import FlatTableRenderer
 from sz.render.tree import TreeRenderer
 
-__all__ = ["FlatTableRenderer", "RichScanProgress", "TreeRenderer", "human_size"]
+__all__ = [
+    "FlatTableRenderer",
+    "MatchesRenderer",
+    "RichScanProgress",
+    "TreeRenderer",
+    "human_size",
+]

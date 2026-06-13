@@ -59,7 +59,8 @@ class FlatTableRenderer:
         root : Entry
             The scanned root to render.
         """
-        self.console.print(f"[bold]{root.path}[/bold]")
+        header = f"[bold]{root.path}[/bold]  [dim]{human_size(root.size)}[/dim]"
+        self.console.print(header)
         self.console.print(self.build(root))
 
     def _name(self, entry: Entry) -> str:

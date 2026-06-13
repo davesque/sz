@@ -12,9 +12,20 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from sz.core import EntryFilter, EntryKind, RegexNameFilter, Scanner
+from sz.core import (
+    EntryKind,
+    RegexNameFilter,
+    Scanner,
+    collect_matches,
+    filter_tree_by_kind,
+)
 from sz.logging import configure_logging
-from sz.render import FlatTableRenderer, RichScanProgress, TreeRenderer
+from sz.render import (
+    FlatTableRenderer,
+    MatchesRenderer,
+    RichScanProgress,
+    TreeRenderer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +43,16 @@ def scan(
         typer.Option(
             "--depth",
             "-d",
-            min=1,
-            help="Traverse this many levels and render a tree (omit for a flat list).",
+            min=0,
+            help="Levels to traverse (0 shows only the total). Bounds a --name search.",
         ),
     ] = None,
     name: Annotated[
         str | None,
         typer.Option(
-            "--name", "-n", help="Only include files whose name matches this regex."
+            "--name",
+            "-n",
+            help="Search: list entries whose name matches this regex, with sizes.",
         ),
     ] = None,
     kind: Annotated[
@@ -64,14 +77,19 @@ def scan(
     """
     Scan a path and report where disk space is being used.
 
+    Sizes are always full recursive directory sizes. ``--name`` and ``--type``
+    select what is listed, never what counts toward a size.
+
     Parameters
     ----------
     path : Path
         The file or directory to scan.
     depth : int or None
-        Tree traversal depth; ``None`` yields a flat table.
+        Search/traversal depth. ``0`` shows only the root total. Bounds a
+        ``--name`` search; without ``--name`` a value switches the plain listing
+        from a flat table to a tree.
     name : str or None
-        Optional regex matched against file basenames.
+        Optional regex matched against entry basenames. Triggers search mode.
     kind : EntryKind
         Which kinds of entry to list (all, files only, or directories only).
     apparent : bool
@@ -92,11 +110,12 @@ def scan(
         else None
     )
 
-    file_filter = build_filter(name=name)
+    searching = name is not None
+    # A name search spans the whole tree by default; --depth bounds it. A plain
+    # listing defaults to immediate children (a flat table).
+    max_depth = depth if (depth is not None or searching) else 1
     scanner = Scanner(
-        max_depth=depth if depth is not None else 1,
-        file_filter=file_filter,
-        kind=kind,
+        max_depth=max_depth,
         apparent_size=apparent,
         observer=progress,
     )
@@ -105,27 +124,12 @@ def scan(
     with progress if progress is not None else nullcontext():
         root = scanner.scan(path)
 
-    if depth is None:
-        FlatTableRenderer(console).render(root)
+    if searching:
+        matches = collect_matches(root, RegexNameFilter(name), kind)
+        MatchesRenderer(console).render(root, matches)
     else:
-        TreeRenderer(console).render(root)
-
-
-def build_filter(name: str | None) -> EntryFilter | None:
-    """
-    Build a file filter from CLI options.
-
-    Parameters
-    ----------
-    name : str or None
-        Optional regex for the filename.
-
-    Returns
-    -------
-    EntryFilter or None
-        A name filter, or ``None`` when no filtering was requested (so that
-        empty directories are still shown).
-    """
-    if name is None:
-        return None
-    return RegexNameFilter(name)
+        view = filter_tree_by_kind(root, kind)
+        if depth is None:
+            FlatTableRenderer(console).render(view)
+        else:
+            TreeRenderer(console).render(view)

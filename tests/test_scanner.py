@@ -4,8 +4,6 @@ Tests for sz.core.scanner.
 
 from pathlib import Path
 
-from sz.core.filters import RegexNameFilter
-from sz.core.model import EntryKind
 from sz.core.scanner import Scanner
 
 
@@ -93,39 +91,6 @@ def test_children_sorted_by_size_descending(tmp_path):
     root = make_scanner(max_depth=1).scan(tmp_path)
     sizes = [child.size for child in root.children]
     assert sizes == sorted(sizes, reverse=True)
-
-
-def test_filter_restricts_sizes_and_prunes_empty_dirs(tmp_path):
-    build_tree(tmp_path)
-    (tmp_path / "only_text").mkdir()
-    write(tmp_path / "only_text" / "note.txt", 999)
-
-    scanner = make_scanner(max_depth=1, file_filter=RegexNameFilter(r"\.py$"))
-    root = scanner.scan(tmp_path)
-
-    # Only the two .py files count toward the total.
-    assert root.size == 500
-    names = {child.name for child in root.children}
-    # The text-only directory is pruned; non-.py files are excluded.
-    assert "only_text" not in names
-    assert "a.txt" not in names
-    assert "sub" in names
-
-
-def test_kind_dir_lists_only_directories_with_full_sizes(tmp_path):
-    build_tree(tmp_path)
-    root = make_scanner(max_depth=1, kind=EntryKind.DIR).scan(tmp_path)
-    names = {child.name for child in root.children}
-    # Only the directory is listed, but the root total still counts every file.
-    assert names == {"sub"}
-    assert root.size == 650
-
-
-def test_kind_file_lists_only_files(tmp_path):
-    build_tree(tmp_path)
-    root = make_scanner(max_depth=1, kind=EntryKind.FILE).scan(tmp_path)
-    names = {child.name for child in root.children}
-    assert names == {"a.txt", ".hidden"}
 
 
 class RecordingObserver:
