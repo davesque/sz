@@ -379,6 +379,48 @@ class SqliteCacheStore:
             (root_path, prefix),
         )
 
+    def recompute_aggregates(self, paths: list[str]) -> None:
+        """
+        Recompute aggregate sizes for the given directories from their children.
+
+        The caller must supply the paths deepest-first, so each directory's
+        children already hold correct aggregates when it is recomputed.
+
+        Parameters
+        ----------
+        paths : list of str
+            Directory paths to recompute, ordered deepest-first.
+        """
+        with self.conn:
+            for path in paths:
+                own = self.conn.execute(
+                    "SELECT block_size, apparent_size FROM entries WHERE path = ?",
+                    (path,),
+                ).fetchone()
+                if own is None:
+                    continue
+                children = self.conn.execute(
+                    """
+                    SELECT agg_block_size, agg_apparent_size
+                    FROM entries WHERE parent_path = ?
+                    """,
+                    (path,),
+                ).fetchall()
+                agg_block = own["block_size"] + sum(
+                    c["agg_block_size"] for c in children
+                )
+                agg_apparent = own["apparent_size"] + sum(
+                    c["agg_apparent_size"] for c in children
+                )
+                self.conn.execute(
+                    """
+                    UPDATE entries
+                    SET agg_block_size = ?, agg_apparent_size = ?
+                    WHERE path = ?
+                    """,
+                    (agg_block, agg_apparent, path),
+                )
+
     def load_tree(
         self,
         root_path: str,

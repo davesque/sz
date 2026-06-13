@@ -4,7 +4,6 @@ Live scan-progress display backed by rich.
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import TracebackType
 
 from rich.console import Console
@@ -16,6 +15,7 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
+from sz.core.observer import ScanRecord
 from sz.render.format import human_size
 
 # Rebuild the description at most every Nth entry to keep the per-entry cost
@@ -88,25 +88,21 @@ class RichScanProgress:
         """
         self._progress.stop()
 
-    def entry_scanned(self, path: Path, is_dir: bool, size: int) -> None:
+    def entry_scanned(self, record: ScanRecord) -> None:
         """
         Update the running counts for a visited entry.
 
         Parameters
         ----------
-        path : Path
-            The entry that was visited (unused; present for the protocol).
-        is_dir : bool
-            Whether the entry is a directory.
-        size : int
-            The entry's size in bytes; only files contribute to the byte total
+        record : ScanRecord
+            The visited entry. Only files contribute to the byte total
             (directory sizes are sums of their files and would double-count).
         """
-        if is_dir:
+        if record.is_dir:
             self.dirs += 1
         else:
             self.files += 1
-            self.total += size
+            self.total += record.block_size
 
         self._since_update += 1
         if self._task_id is not None and self._since_update >= UPDATE_EVERY:

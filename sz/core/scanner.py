@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 
 from sz.core.model import Entry
-from sz.core.observer import ScanObserver
+from sz.core.observer import ScanObserver, ScanRecord
 
 logger = logging.getLogger(__name__)
 
@@ -28,25 +28,27 @@ class Scanner:
     selection layer, not here: a scan always sums every file, so reported sizes
     are never affected by how the results are later filtered.
 
-    ``max_depth`` only bounds how deep the returned :class:`Entry` tree is
-    materialized for display; deeper levels still contribute to their ancestors'
-    sizes.
+    Every entry visited is reported to the optional observer as a
+    :class:`ScanRecord` carrying both size modes and identity metadata, so a
+    single walk can feed both the display and the cache. ``max_depth`` only
+    bounds how deep the returned :class:`Entry` tree is materialized; the walk
+    visits (and reports) everything regardless.
 
     Parameters
     ----------
     max_depth : int or None
         How many levels of children to materialize. ``1`` keeps the root's
-        immediate children (a flat listing); ``None`` materializes the whole
-        tree.
+        immediate children (a flat listing); ``0`` keeps none (just the root);
+        ``None`` materializes the whole tree.
     follow_symlinks : bool
         Whether to follow symlinked directories during traversal. Off by default
         to avoid cycles; a symlink is then counted as its own (link) size.
     apparent_size : bool
-        If True, use the file's ``st_size`` (apparent size) rather than the
-        number of allocated 512-byte blocks (actual disk usage, like ``du``).
+        If True, use apparent sizes (``st_size``) for the returned tree rather
+        than allocated blocks (actual disk usage, like ``du``). Both sizes are
+        always reported to the observer regardless of this flag.
     observer : ScanObserver or None
-        Optional sink notified of each entry as it is visited, for progress
-        reporting. Kept abstract so the core stays presentation-free.
+        Optional sink notified of each entry as it is visited.
     """
 
     def __init__(
@@ -79,19 +81,30 @@ class Scanner:
         root = Path(root).resolve()
         logger.debug("scanning %s (max_depth=%s)", root, self.max_depth)
 
+        stat = self._stat_path(root)
+
         if not root.is_dir() or root.is_symlink():
-            size = self._path_size(root)
-            return Entry(path=root, size=size, is_dir=False)
+            block, apparent = self._sizes(stat)
+            self._report(root, False, stat, block, apparent, block, apparent)
+            return Entry(path=root, size=self._pick(block, apparent), is_dir=False)
 
-        total, children = self._walk(root, depth=0)
+        agg_block, agg_apparent, children = self._walk(root, depth=0)
+        self._report(root, True, stat, 0, 0, agg_block, agg_apparent)
         logger.debug(
-            "scan complete: %d bytes across %d top-level entries", total, len(children)
+            "scan complete: %d bytes across %d top-level entries",
+            agg_block,
+            len(children),
         )
-        return Entry(path=root, size=total, is_dir=True, children=children)
+        return Entry(
+            path=root,
+            size=self._pick(agg_block, agg_apparent),
+            is_dir=True,
+            children=children,
+        )
 
-    def _walk(self, path: Path, depth: int) -> tuple[int, list[Entry]]:
+    def _walk(self, path: Path, depth: int) -> tuple[int, int, list[Entry]]:
         """
-        Recursively walk a directory, summing sizes and materializing children.
+        Recursively walk a directory, summing both size modes.
 
         Parameters
         ----------
@@ -102,110 +115,167 @@ class Scanner:
 
         Returns
         -------
-        tuple of (int, list of Entry)
-            The directory's recursive size and its materialized children (empty
-            once ``depth`` reaches ``max_depth``).
+        tuple of (int, int, list of Entry)
+            The directory's recursive block and apparent sizes, and its
+            materialized children (empty once ``depth`` reaches ``max_depth``).
         """
         materialize = self.max_depth is None or depth < self.max_depth
-        total = 0
+        agg_block = 0
+        agg_apparent = 0
         children: list[Entry] = []
 
         try:
             scandir_it = os.scandir(path)
         except OSError as exc:
             logger.warning("cannot read directory %s: %s", path, exc)
-            return total, children
+            return agg_block, agg_apparent, children
 
         with scandir_it:
             for dir_entry in scandir_it:
                 try:
                     is_dir = dir_entry.is_dir(follow_symlinks=self.follow_symlinks)
+                    stat = dir_entry.stat(follow_symlinks=self.follow_symlinks)
                 except OSError as exc:
                     logger.warning("cannot stat %s: %s", dir_entry.path, exc)
                     continue
 
                 child_path = Path(dir_entry.path)
                 if is_dir:
-                    size, sub_children = self._walk(child_path, depth + 1)
+                    sub_block, sub_apparent, sub_children = self._walk(
+                        child_path, depth + 1
+                    )
+                    own_block = own_apparent = 0
+                    rec_block, rec_apparent = sub_block, sub_apparent
                 else:
-                    size = self._entry_size(dir_entry)
+                    own_block, own_apparent = self._sizes(stat)
+                    rec_block, rec_apparent = own_block, own_apparent
                     sub_children = []
 
-                total += size
-                if self.observer is not None:
-                    self.observer.entry_scanned(child_path, is_dir=is_dir, size=size)
+                agg_block += rec_block
+                agg_apparent += rec_apparent
+                self._report(
+                    child_path,
+                    is_dir,
+                    stat,
+                    own_block,
+                    own_apparent,
+                    rec_block,
+                    rec_apparent,
+                )
                 if materialize:
                     children.append(
                         Entry(
                             path=child_path,
-                            size=size,
+                            size=self._pick(rec_block, rec_apparent),
                             is_dir=is_dir,
                             children=sub_children,
                         )
                     )
 
         children.sort(key=lambda e: e.size, reverse=True)
-        return total, children
+        return agg_block, agg_apparent, children
 
-    def _entry_size(self, dir_entry: os.DirEntry[str]) -> int:
+    def _report(
+        self,
+        path: Path,
+        is_dir: bool,
+        stat: os.stat_result | None,
+        block: int,
+        apparent: int,
+        agg_block: int,
+        agg_apparent: int,
+    ) -> None:
         """
-        Compute a file's size according to the configured mode.
-
-        Parameters
-        ----------
-        dir_entry : os.DirEntry
-            The scandir entry for the file.
-
-        Returns
-        -------
-        int
-            Size in bytes (apparent, or block-allocated).
-        """
-        try:
-            stat = dir_entry.stat(follow_symlinks=self.follow_symlinks)
-        except OSError as exc:
-            logger.warning("cannot stat %s: %s", dir_entry.path, exc)
-            return 0
-        return self._stat_size(stat)
-
-    def _path_size(self, path: Path) -> int:
-        """
-        Compute the size of a single path (used for non-directory roots).
+        Emit a :class:`ScanRecord` to the observer, if one is attached.
 
         Parameters
         ----------
         path : Path
-            The path to size.
-
-        Returns
-        -------
-        int
-            Size in bytes, or 0 if the path cannot be stat-ed.
+            The entry's path.
+        is_dir : bool
+            Whether the entry is a directory.
+        stat : os.stat_result or None
+            The entry's stat result, or None if it could not be stat-ed.
+        block : int
+            The entry's own block size.
+        apparent : int
+            The entry's own apparent size.
+        agg_block : int
+            The entry's recursive block size.
+        agg_apparent : int
+            The entry's recursive apparent size.
         """
-        try:
-            stat = path.stat(follow_symlinks=self.follow_symlinks)
-        except OSError as exc:
-            logger.warning("cannot stat %s: %s", path, exc)
-            return 0
-        return self._stat_size(stat)
+        if self.observer is None:
+            return
+        self.observer.entry_scanned(
+            ScanRecord(
+                path=path,
+                is_dir=is_dir,
+                st_dev=stat.st_dev if stat is not None else 0,
+                st_ino=stat.st_ino if stat is not None else 0,
+                mtime_ns=stat.st_mtime_ns if stat is not None else 0,
+                block_size=block,
+                apparent_size=apparent,
+                agg_block_size=agg_block,
+                agg_apparent_size=agg_apparent,
+            )
+        )
 
-    def _stat_size(self, stat: os.stat_result) -> int:
+    def _stat_path(self, path: Path) -> os.stat_result | None:
         """
-        Derive a size from a stat result per the configured mode.
+        Stat a path, returning None on error.
 
         Parameters
         ----------
-        stat : os.stat_result
-            The stat result.
+        path : Path
+            The path to stat.
+
+        Returns
+        -------
+        os.stat_result or None
+            The stat result, or None if it could not be read.
+        """
+        try:
+            return path.stat(follow_symlinks=self.follow_symlinks)
+        except OSError as exc:
+            logger.warning("cannot stat %s: %s", path, exc)
+            return None
+
+    def _sizes(self, stat: os.stat_result | None) -> tuple[int, int]:
+        """
+        Return (block_size, apparent_size) for a stat result.
+
+        Parameters
+        ----------
+        stat : os.stat_result or None
+            The stat result, or None.
+
+        Returns
+        -------
+        tuple of (int, int)
+            Block-allocated size and apparent size (both 0 if stat is None).
+        """
+        if stat is None:
+            return 0, 0
+        apparent = stat.st_size
+        blocks = getattr(stat, "st_blocks", None)
+        block = apparent if blocks is None else blocks * 512
+        return block, apparent
+
+    def _pick(self, block: int, apparent: int) -> int:
+        """
+        Choose the size for the returned tree per the configured mode.
+
+        Parameters
+        ----------
+        block : int
+            Block-allocated size.
+        apparent : int
+            Apparent size.
 
         Returns
         -------
         int
-            Apparent size, or block-allocated size when available.
+            ``apparent`` when in apparent-size mode, otherwise ``block``.
         """
-        if self.apparent_size:
-            return stat.st_size
-        blocks = getattr(stat, "st_blocks", None)
-        if blocks is None:
-            return stat.st_size
-        return blocks * 512
+        return apparent if self.apparent_size else block

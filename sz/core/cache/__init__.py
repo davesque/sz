@@ -7,6 +7,25 @@ and domain logic only; the platform-specific change feed lives behind the
 ``ChangeSource`` abstraction.
 """
 
+from sz.core.cache.population import CacheWritingObserver, scan_to_records
+from sz.core.cache.revalidate import CachedScanner
+from sz.core.cache.source import (
+    ChangeSource,
+    Delta,
+    FullScanRequired,
+    VolumePosition,
+)
 from sz.core.cache.store import CacheRecord, SqliteCacheStore, VolumeBaseline
 
-__all__ = ["CacheRecord", "SqliteCacheStore", "VolumeBaseline"]
+__all__ = [
+    "CacheRecord",
+    "CacheWritingObserver",
+    "CachedScanner",
+    "ChangeSource",
+    "Delta",
+    "FullScanRequired",
+    "SqliteCacheStore",
+    "VolumeBaseline",
+    "VolumePosition",
+    "scan_to_records",
+]

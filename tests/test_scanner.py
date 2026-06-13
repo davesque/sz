@@ -103,22 +103,23 @@ class RecordingObserver:
         self.dirs = 0
         self.total = 0
 
-    def entry_scanned(self, path, is_dir, size):
-        if is_dir:
+    def entry_scanned(self, record):
+        if record.is_dir:
             self.dirs += 1
         else:
             self.files += 1
-            self.total += size
+            self.total += record.apparent_size
 
 
 def test_observer_is_notified_of_every_entry(tmp_path):
     build_tree(tmp_path)
     observer = RecordingObserver()
     # Even at depth 1, the walk visits everything, so the observer sees all
-    # files and directories regardless of how much is materialized.
+    # files and directories regardless of how much is materialized. The root is
+    # reported too, so the three directories are root, sub, and sub/deep.
     make_scanner(max_depth=1, observer=observer).scan(tmp_path)
     assert observer.files == 4
-    assert observer.dirs == 2
+    assert observer.dirs == 3
     assert observer.total == 650
 
 
