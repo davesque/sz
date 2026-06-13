@@ -141,3 +141,25 @@ def test_cache_creates_database(tmp_path):
     # The default (cached) path writes a database at the configured location.
     db = Path(os.environ["SZ_CACHE_DB"])
     assert db.exists()
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root bypasses permission checks, so nothing is skipped",
+)
+def test_skipped_entries_are_summarized_not_spewed(tmp_path):
+    populate(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    write(locked / "secret.txt", 999)
+    locked.chmod(0o000)
+    try:
+        result = runner.invoke(app, [str(tmp_path)])
+        assert result.exit_code == 0
+        # A single tally line replaces per-entry warnings.
+        assert "Skipped 1 entry" in result.output
+        assert "permission denied" in result.output
+        # The noisy per-path warning is not printed at the default level.
+        assert "cannot read directory" not in result.output
+    finally:
+        locked.chmod(0o755)

@@ -18,6 +18,7 @@ from sz.core import (
     EntryKind,
     RegexNameFilter,
     Scanner,
+    ScanStats,
     collect_matches,
     filter_tree_by_kind,
 )
@@ -221,6 +222,7 @@ def scan_tree(
     progress_factory = (
         (lambda: RichScanProgress(err_console)) if show_progress else None
     )
+    stats = ScanStats()
 
     if use_cache and fsevents_available():
         logger.debug("scanning %s with cache", path)
@@ -232,15 +234,44 @@ def scan_tree(
                 now_ns=time.time_ns,
                 ttl_ns=cache_ttl * 1_000_000_000,
                 progress_factory=progress_factory,
+                stats=stats,
             )
-            return cached.scan(
+            result = cached.scan(
                 path, max_depth=max_depth, apparent=apparent, force=rescan
             )
         finally:
             store.close()
+    else:
+        logger.debug("scanning %s without cache", path)
+        progress = progress_factory() if progress_factory is not None else None
+        scanner = Scanner(
+            max_depth=max_depth,
+            apparent_size=apparent,
+            observer=progress,
+            stats=stats,
+        )
+        with progress if progress is not None else nullcontext():
+            result = scanner.scan(path)
 
-    logger.debug("scanning %s without cache", path)
-    progress = progress_factory() if progress_factory is not None else None
-    scanner = Scanner(max_depth=max_depth, apparent_size=apparent, observer=progress)
-    with progress if progress is not None else nullcontext():
-        return scanner.scan(path)
+    report_skipped(stats, err_console)
+    return result
+
+
+def report_skipped(stats: ScanStats, err_console: Console) -> None:
+    """
+    Print a one-line summary of skipped entries, if any, to stderr.
+
+    Printed after the scan completes so it never interleaves with the live
+    progress display. Per-entry detail is available at debug level (``-v``).
+
+    Parameters
+    ----------
+    stats : ScanStats
+        The tally collected during the scan.
+    err_console : Console
+        The stderr console to print to.
+    """
+    if stats.total:
+        err_console.print(
+            f"[dim]{stats.summary()}; re-run with -v for details.[/dim]"
+        )

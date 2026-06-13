@@ -13,6 +13,7 @@ from pathlib import Path
 from sz.core.cache.store import CacheRecord
 from sz.core.observer import CompositeObserver, ScanObserver, ScanRecord
 from sz.core.scanner import Scanner
+from sz.core.stats import ScanStats
 
 
 class CacheWritingObserver:
@@ -56,6 +57,7 @@ def scan_to_records(
     root: Path,
     follow_symlinks: bool = False,
     extra_observer: ScanObserver | None = None,
+    stats: ScanStats | None = None,
 ) -> list[CacheRecord]:
     """
     Walk a path and return cache records for everything under it.
@@ -72,6 +74,9 @@ def scan_to_records(
         Whether the scan should follow symlinked directories.
     extra_observer : ScanObserver or None
         An additional observer to receive the stream (e.g. a progress sink).
+    stats : ScanStats or None
+        Optional tally for unreadable entries, shared so repeated subtree scans
+        accumulate into one total.
 
     Returns
     -------
@@ -82,5 +87,10 @@ def scan_to_records(
     observer: ScanObserver = writer
     if extra_observer is not None:
         observer = CompositeObserver([writer, extra_observer])
-    Scanner(max_depth=0, follow_symlinks=follow_symlinks, observer=observer).scan(root)
+    Scanner(
+        max_depth=0,
+        follow_symlinks=follow_symlinks,
+        observer=observer,
+        stats=stats,
+    ).scan(root)
     return writer.records

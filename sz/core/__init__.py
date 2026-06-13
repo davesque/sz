@@ -14,6 +14,7 @@ from sz.core.model import Entry, EntryKind
 from sz.core.observer import ScanObserver
 from sz.core.scanner import Scanner
 from sz.core.select import collect_matches, filter_tree_by_kind, kind_matches
+from sz.core.stats import ScanStats
 
 __all__ = [
     "CompositeFilter",
@@ -22,6 +23,7 @@ __all__ = [
     "EntryKind",
     "RegexNameFilter",
     "ScanObserver",
+    "ScanStats",
     "Scanner",
     "collect_matches",
     "filter_tree_by_kind",

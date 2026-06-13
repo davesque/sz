@@ -342,6 +342,14 @@ def test_uncached_root_on_known_volume_full_scans(tmp_path, store):
     assert_trees_equal(scanner.scan(second, max_depth=2), fresh(second, 2))
 
 
+def test_topmost_drops_nested_paths():
+    # "/a/x" is a descendant of "/a" and must be dropped, even though the sibling
+    # "/a-b" sorts lexicographically between "/a" and "/a/x" ("-" < "/"), which a
+    # naive sort-and-skip-previous pass would mishandle.
+    kept = set(CachedScanner._topmost({"/a", "/a-b", "/a/x", "/a/x/y", "/b"}))
+    assert kept == {"/a", "/a-b", "/b"}
+
+
 def test_changed_path_outside_root_is_ignored(tmp_path, store):
     build_tree(tmp_path)
     source, clock = FakeChangeSource(), FakeClock(1000)

@@ -2,6 +2,7 @@
 Tests for sz.core.scanner.
 """
 
+import os
 from pathlib import Path
 
 from sz.core.scanner import Scanner
@@ -129,3 +130,64 @@ def test_scanning_a_single_file(tmp_path):
     root = make_scanner().scan(target)
     assert root.is_dir is False
     assert root.size == 123
+
+
+def test_scan_survives_oserror_during_iteration(tmp_path, monkeypatch):
+    build_tree(tmp_path)
+    real_scandir = os.scandir
+
+    class FlakyScandir:
+        """
+        Wrap ``os.scandir`` but raise ``TimeoutError`` while listing ``sub``.
+
+        This reproduces a non-downloaded iCloud placeholder, where advancing the
+        directory iterator itself (not the per-entry stat) raises ``ETIMEDOUT``.
+        """
+
+        def __init__(self, path):
+            self._it = real_scandir(path)
+            self._fail = Path(path).name == "sub"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._fail:
+                raise TimeoutError(60, "Operation timed out")
+            return next(self._it)
+
+    monkeypatch.setattr(os, "scandir", FlakyScandir)
+
+    # The scan completes instead of crashing; the timed-out directory simply
+    # contributes nothing, while its siblings are still counted.
+    scanner = make_scanner(max_depth=1)
+    root = scanner.scan(tmp_path)
+    assert root.size == 150  # a.txt (100) + .hidden (50); sub timed out to 0
+    sub = next(child for child in root.children if child.name == "sub")
+    assert sub.size == 0
+    # The skip is tallied (as a timeout) rather than raised.
+    assert scanner.stats.timed_out == 1
+    assert scanner.stats.total == 1
+
+
+def test_unreadable_directory_is_tallied(tmp_path):
+    build_tree(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    write(locked / "secret.txt", 999)
+    locked.chmod(0o000)
+    try:
+        scanner = make_scanner(max_depth=1)
+        root = scanner.scan(tmp_path)
+        # The unreadable directory contributes nothing and is counted, not raised.
+        assert scanner.stats.permission_denied == 1
+        locked_entry = next(c for c in root.children if c.name == "locked")
+        assert locked_entry.size == 0
+    finally:
+        locked.chmod(0o755)  # restore so tmp_path teardown can remove it

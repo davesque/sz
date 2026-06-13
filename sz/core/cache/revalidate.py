@@ -24,6 +24,7 @@ from sz.core.cache.store import SqliteCacheStore, VolumeBaseline
 from sz.core.model import Entry
 from sz.core.observer import ScanRecord
 from sz.core.scanner import Scanner
+from sz.core.stats import ScanStats
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,10 @@ class CachedScanner:
     progress_factory : Callable[[], ProgressContext] or None
         Optional factory producing a context-manager progress observer used
         during full scans.
+    stats : ScanStats or None
+        Optional tally for unreadable entries, shared across the full scan and
+        any incremental subtree re-scans. A fresh tally is created when none is
+        given; read it after :meth:`scan` to report what was skipped.
     """
 
     def __init__(
@@ -108,6 +113,7 @@ class CachedScanner:
         ttl_ns: int = HOUR_NS,
         follow_symlinks: bool = False,
         progress_factory: Callable[[], ProgressContext] | None = None,
+        stats: ScanStats | None = None,
     ) -> None:
         self.store = store
         self.change_source = change_source
@@ -115,6 +121,7 @@ class CachedScanner:
         self.ttl_ns = ttl_ns
         self.follow_symlinks = follow_symlinks
         self.progress_factory = progress_factory
+        self.stats = stats if stats is not None else ScanStats()
 
     def scan(
         self,
@@ -249,7 +256,10 @@ class CachedScanner:
         )
         with progress if progress is not None else nullcontext():
             records = scan_to_records(
-                root, follow_symlinks=self.follow_symlinks, extra_observer=progress
+                root,
+                follow_symlinks=self.follow_symlinks,
+                extra_observer=progress,
+                stats=self.stats,
             )
         self.store.replace_subtree(root_str, records)
         if position is not None:
@@ -269,6 +279,7 @@ class CachedScanner:
             max_depth=max_depth,
             apparent_size=apparent,
             follow_symlinks=self.follow_symlinks,
+            stats=self.stats,
         ).scan(root)
 
     def _apply_delta(self, root: Path, delta: Delta) -> None:
@@ -282,21 +293,61 @@ class CachedScanner:
         delta : Delta
             The changed paths and the new baseline event id.
         """
+        within = {
+            str(Path(os.path.realpath(changed)))
+            for changed in delta.changed_paths
+            if self._is_within(Path(os.path.realpath(changed)), root)
+        }
+
         dirty: set[str] = set()
-        for changed in delta.changed_paths:
-            path = Path(os.path.realpath(changed))
-            if not self._is_within(path, root):
-                continue
-            path_str = str(path)
+        for path_str in self._topmost(within):
+            path = Path(path_str)
             if not path.exists():
                 self.store.delete_subtree(path_str)
             else:
-                records = scan_to_records(path, follow_symlinks=self.follow_symlinks)
+                records = scan_to_records(
+                    path, follow_symlinks=self.follow_symlinks, stats=self.stats
+                )
                 self.store.replace_subtree(path_str, records)
             dirty.add(str(path.parent))
 
         if dirty:
             self.store.recompute_aggregates(self._ancestor_chain(dirty, root))
+
+    @staticmethod
+    def _topmost(paths: set[str]) -> list[str]:
+        """
+        Drop any path that lies beneath another path in the set.
+
+        Re-scanning a directory already refreshes its whole subtree, so a changed
+        descendant of another changed path is redundant work (often the bulk of a
+        large delta). A path is kept only when none of its ancestors are also in
+        the set.
+
+        Parameters
+        ----------
+        paths : set of str
+            Candidate changed paths (absolute, canonical).
+
+        Returns
+        -------
+        list of str
+            The subset with no path that is a descendant of another.
+        """
+        kept: list[str] = []
+        for path_str in paths:
+            ancestor = Path(path_str).parent
+            covered = False
+            while True:
+                if str(ancestor) in paths:
+                    covered = True
+                    break
+                if ancestor == ancestor.parent:
+                    break
+                ancestor = ancestor.parent
+            if not covered:
+                kept.append(path_str)
+        return kept
 
     def _is_within(self, path: Path, root: Path) -> bool:
         """

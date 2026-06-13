@@ -15,6 +15,7 @@ from pathlib import Path
 
 from sz.core.model import Entry
 from sz.core.observer import ScanObserver, ScanRecord
+from sz.core.stats import ScanStats
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,10 @@ class Scanner:
         always reported to the observer regardless of this flag.
     observer : ScanObserver or None
         Optional sink notified of each entry as it is visited.
+    stats : ScanStats or None
+        Optional tally for unreadable entries. Skips are counted here (and logged
+        only at debug level) rather than warned about individually, so a noisy
+        tree does not flood output. A fresh tally is created when none is given.
     """
 
     def __init__(
@@ -57,11 +62,13 @@ class Scanner:
         follow_symlinks: bool = False,
         apparent_size: bool = False,
         observer: ScanObserver | None = None,
+        stats: ScanStats | None = None,
     ) -> None:
         self.max_depth = max_depth
         self.follow_symlinks = follow_symlinks
         self.apparent_size = apparent_size
         self.observer = observer
+        self.stats = stats if stats is not None else ScanStats()
 
     def scan(self, root: Path) -> Entry:
         """
@@ -127,16 +134,32 @@ class Scanner:
         try:
             scandir_it = os.scandir(path)
         except OSError as exc:
-            logger.warning("cannot read directory %s: %s", path, exc)
+            logger.debug("cannot read directory %s: %s", path, exc)
+            self.stats.record(exc)
             return agg_block, agg_apparent, children
 
         with scandir_it:
-            for dir_entry in scandir_it:
+            while True:
+                # Advancing the iterator issues the lazy readdir, which can itself
+                # raise (e.g. ETIMEDOUT on a non-downloaded iCloud placeholder).
+                # That error would escape the per-entry guard below, so catch it
+                # here and stop reading this directory rather than aborting the
+                # whole scan.
+                try:
+                    dir_entry = next(scandir_it)
+                except StopIteration:
+                    break
+                except OSError as exc:
+                    logger.debug("cannot read directory %s: %s", path, exc)
+                    self.stats.record(exc)
+                    break
+
                 try:
                     is_dir = dir_entry.is_dir(follow_symlinks=self.follow_symlinks)
                     stat = dir_entry.stat(follow_symlinks=self.follow_symlinks)
                 except OSError as exc:
-                    logger.warning("cannot stat %s: %s", dir_entry.path, exc)
+                    logger.debug("cannot stat %s: %s", dir_entry.path, exc)
+                    self.stats.record(exc)
                     continue
 
                 child_path = Path(dir_entry.path)
@@ -238,7 +261,8 @@ class Scanner:
         try:
             return path.stat(follow_symlinks=self.follow_symlinks)
         except OSError as exc:
-            logger.warning("cannot stat %s: %s", path, exc)
+            logger.debug("cannot stat %s: %s", path, exc)
+            self.stats.record(exc)
             return None
 
     def _sizes(self, stat: os.stat_result | None) -> tuple[int, int]:
