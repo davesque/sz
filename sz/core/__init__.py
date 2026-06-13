@@ -11,6 +11,7 @@ from sz.core.filters import (
     RegexNameFilter,
 )
 from sz.core.model import Entry, EntryKind
+from sz.core.observer import ScanObserver
 from sz.core.scanner import Scanner
 
 __all__ = [
@@ -19,5 +20,6 @@ __all__ = [
     "EntryFilter",
     "EntryKind",
     "RegexNameFilter",
+    "ScanObserver",
     "Scanner",
 ]

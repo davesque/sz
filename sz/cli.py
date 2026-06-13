@@ -5,6 +5,7 @@ Command-line interface for sz.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated
 
@@ -13,7 +14,7 @@ from rich.console import Console
 
 from sz.core import EntryFilter, EntryKind, RegexNameFilter, Scanner
 from sz.logging import configure_logging
-from sz.render import FlatTableRenderer, TreeRenderer
+from sz.render import FlatTableRenderer, RichScanProgress, TreeRenderer
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +82,28 @@ def scan(
     configure_logging(verbose=verbose)
     console = Console()
 
+    # Draw progress on stderr so piped stdout stays clean, and only when it is a
+    # live terminal. In verbose mode the debug logs provide visibility instead,
+    # and a live display would clash with them on the same stream.
+    err_console = Console(stderr=True)
+    progress = (
+        RichScanProgress(err_console)
+        if err_console.is_terminal and not verbose
+        else None
+    )
+
     file_filter = build_filter(name=name)
     scanner = Scanner(
         max_depth=depth if depth is not None else 1,
         file_filter=file_filter,
         kind=kind,
         apparent_size=apparent,
+        observer=progress,
     )
 
     logger.debug("scanning %s", path)
-    root = scanner.scan(path)
+    with progress if progress is not None else nullcontext():
+        root = scanner.scan(path)
 
     if depth is None:
         FlatTableRenderer(console).render(root)

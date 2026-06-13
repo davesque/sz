@@ -128,6 +128,35 @@ def test_kind_file_lists_only_files(tmp_path):
     assert names == {"a.txt", ".hidden"}
 
 
+class RecordingObserver:
+    """
+    A scan observer that records every entry it is told about.
+    """
+
+    def __init__(self) -> None:
+        self.files = 0
+        self.dirs = 0
+        self.total = 0
+
+    def entry_scanned(self, path, is_dir, size):
+        if is_dir:
+            self.dirs += 1
+        else:
+            self.files += 1
+            self.total += size
+
+
+def test_observer_is_notified_of_every_entry(tmp_path):
+    build_tree(tmp_path)
+    observer = RecordingObserver()
+    # Even at depth 1, the walk visits everything, so the observer sees all
+    # files and directories regardless of how much is materialized.
+    make_scanner(max_depth=1, observer=observer).scan(tmp_path)
+    assert observer.files == 4
+    assert observer.dirs == 2
+    assert observer.total == 650
+
+
 def test_scanning_a_single_file(tmp_path):
     target = tmp_path / "solo.bin"
     write(target, 123)

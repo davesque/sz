@@ -15,6 +15,7 @@ from pathlib import Path
 
 from sz.core.filters import EntryFilter
 from sz.core.model import Entry, EntryKind
+from sz.core.observer import ScanObserver
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,9 @@ class Scanner:
     apparent_size : bool
         If True, use the file's ``st_size`` (apparent size) rather than the
         number of allocated 512-byte blocks (actual disk usage, like ``du``).
+    observer : ScanObserver or None
+        Optional sink notified of each entry as it is visited, for progress
+        reporting. Kept abstract so the core stays presentation-free.
     """
 
     def __init__(
@@ -57,12 +61,14 @@ class Scanner:
         kind: EntryKind = EntryKind.ALL,
         follow_symlinks: bool = False,
         apparent_size: bool = False,
+        observer: ScanObserver | None = None,
     ) -> None:
         self.max_depth = max_depth
         self.file_filter = file_filter
         self.kind = kind
         self.follow_symlinks = follow_symlinks
         self.apparent_size = apparent_size
+        self.observer = observer
 
     def scan(self, root: Path) -> Entry:
         """
@@ -132,6 +138,10 @@ class Scanner:
                         Path(dir_entry.path), depth + 1
                     )
                     total += sub_total
+                    if self.observer is not None:
+                        self.observer.entry_scanned(
+                            Path(dir_entry.path), is_dir=True, size=sub_total
+                        )
                     show = self.kind in (EntryKind.ALL, EntryKind.DIR)
                     if materialize and show and not self._prune(sub_total):
                         children.append(
@@ -150,6 +160,10 @@ class Scanner:
                         continue
                     size = self._entry_size(dir_entry)
                     total += size
+                    if self.observer is not None:
+                        self.observer.entry_scanned(
+                            Path(dir_entry.path), is_dir=False, size=size
+                        )
                     show = self.kind in (EntryKind.ALL, EntryKind.FILE)
                     if materialize and show:
                         children.append(
