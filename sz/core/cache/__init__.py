@@ -7,6 +7,7 @@ and domain logic only; the platform-specific change feed lives behind the
 ``ChangeSource`` abstraction.
 """
 
+from sz.core.cache.fsevents import FseventsChangeSource, fsevents_available
 from sz.core.cache.population import CacheWritingObserver, scan_to_records
 from sz.core.cache.revalidate import CachedScanner
 from sz.core.cache.source import (
@@ -23,9 +24,11 @@ __all__ = [
     "CachedScanner",
     "ChangeSource",
     "Delta",
+    "FseventsChangeSource",
     "FullScanRequired",
     "SqliteCacheStore",
     "VolumeBaseline",
     "VolumePosition",
+    "fsevents_available",
     "scan_to_records",
 ]
