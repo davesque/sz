@@ -2,13 +2,31 @@
 Tests for sz.cli.
 """
 
+import os
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from sz.cli import app
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def isolate_cache(tmp_path_factory, monkeypatch):
+    """
+    Point the cache database at a throwaway location outside any scanned tree.
+
+    Parameters
+    ----------
+    tmp_path_factory : pytest.TempPathFactory
+        Factory for a temp dir separate from the per-test ``tmp_path``.
+    monkeypatch : pytest.MonkeyPatch
+        Used to set the cache-path environment override.
+    """
+    db = tmp_path_factory.mktemp("sz-cache") / "cache.db"
+    monkeypatch.setenv("SZ_CACHE_DB", str(db))
 
 
 def write(path: Path, size: int) -> None:
@@ -98,3 +116,28 @@ def test_depth_renders_tree(tmp_path):
     assert result.exit_code == 0
     # Nested file is only visible when traversing into pkg/.
     assert "mod.py" in result.output
+
+
+def test_no_cache_flag(tmp_path):
+    populate(tmp_path)
+    result = runner.invoke(app, [str(tmp_path), "--no-cache"])
+    assert result.exit_code == 0
+    assert "main.py" in result.output
+
+
+def test_rescan_flag(tmp_path):
+    populate(tmp_path)
+    # Prime the cache, then force a rescan.
+    runner.invoke(app, [str(tmp_path)])
+    result = runner.invoke(app, [str(tmp_path), "--rescan"])
+    assert result.exit_code == 0
+    assert "main.py" in result.output
+
+
+def test_cache_creates_database(tmp_path):
+    populate(tmp_path)
+    result = runner.invoke(app, [str(tmp_path)])
+    assert result.exit_code == 0
+    # The default (cached) path writes a database at the configured location.
+    db = Path(os.environ["SZ_CACHE_DB"])
+    assert db.exists()

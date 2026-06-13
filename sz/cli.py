@@ -5,6 +5,8 @@ Command-line interface for sz.
 from __future__ import annotations
 
 import logging
+import os
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated
@@ -19,6 +21,13 @@ from sz.core import (
     collect_matches,
     filter_tree_by_kind,
 )
+from sz.core.cache import (
+    CachedScanner,
+    FseventsChangeSource,
+    SqliteCacheStore,
+    fsevents_available,
+)
+from sz.core.model import Entry
 from sz.logging import configure_logging
 from sz.render import (
     FlatTableRenderer,
@@ -30,6 +39,24 @@ from sz.render import (
 logger = logging.getLogger(__name__)
 
 app = typer.Typer(add_completion=False)
+
+
+def default_cache_path() -> Path:
+    """
+    Return the path to the on-disk cache database, creating its directory.
+
+    Honors the ``SZ_CACHE_DB`` environment variable as an override; otherwise
+    uses ``~/.cache/sz/cache.db``.
+
+    Returns
+    -------
+    Path
+        The cache database path.
+    """
+    override = os.environ.get("SZ_CACHE_DB")
+    db_path = Path(override) if override else Path.home() / ".cache" / "sz" / "cache.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return db_path
 
 
 @app.command(help="A nicer, more powerful du: explore where disk space is being used.")
@@ -69,6 +96,25 @@ def scan(
             "--apparent", help="Use apparent size (st_size) instead of disk blocks."
         ),
     ] = False,
+    cache: Annotated[
+        bool,
+        typer.Option(
+            "--cache/--no-cache",
+            help="Use the incremental scan cache (macOS FSEvents) when available.",
+        ),
+    ] = True,
+    rescan: Annotated[
+        bool,
+        typer.Option("--rescan", help="Force a full rescan, ignoring the cache."),
+    ] = False,
+    cache_ttl: Annotated[
+        int,
+        typer.Option(
+            "--cache-ttl",
+            min=0,
+            help="Seconds before the cache is fully rescanned as a backstop.",
+        ),
+    ] = 3600,
     verbose: Annotated[
         bool,
         typer.Option("--verbose", "-v", help="Enable debug logging."),
@@ -94,35 +140,35 @@ def scan(
         Which kinds of entry to list (all, files only, or directories only).
     apparent : bool
         Whether to report apparent size rather than allocated blocks.
+    cache : bool
+        Whether to use the incremental cache when a change feed is available.
+    rescan : bool
+        Whether to force a full rescan, ignoring any cached state.
+    cache_ttl : int
+        Backstop TTL in seconds before a full rescan is forced.
     verbose : bool
         Whether to enable debug logging.
     """
     configure_logging(verbose=verbose)
     console = Console()
-
-    # Draw progress on stderr so piped stdout stays clean, and only when it is a
-    # live terminal. In verbose mode the debug logs provide visibility instead,
-    # and a live display would clash with them on the same stream.
     err_console = Console(stderr=True)
-    progress = (
-        RichScanProgress(err_console)
-        if err_console.is_terminal and not verbose
-        else None
-    )
+    show_progress = err_console.is_terminal and not verbose
 
     searching = name is not None
     # A name search spans the whole tree by default; --depth bounds it. A plain
     # listing defaults to immediate children (a flat table).
     max_depth = depth if (depth is not None or searching) else 1
-    scanner = Scanner(
-        max_depth=max_depth,
-        apparent_size=apparent,
-        observer=progress,
-    )
 
-    logger.debug("scanning %s", path)
-    with progress if progress is not None else nullcontext():
-        root = scanner.scan(path)
+    root = scan_tree(
+        path=path,
+        max_depth=max_depth,
+        apparent=apparent,
+        use_cache=cache,
+        rescan=rescan,
+        cache_ttl=cache_ttl,
+        err_console=err_console,
+        show_progress=show_progress,
+    )
 
     if searching:
         matches = collect_matches(root, RegexNameFilter(name), kind)
@@ -133,3 +179,68 @@ def scan(
             FlatTableRenderer(console).render(view)
         else:
             TreeRenderer(console).render(view)
+
+
+def scan_tree(
+    path: Path,
+    max_depth: int | None,
+    apparent: bool,
+    use_cache: bool,
+    rescan: bool,
+    cache_ttl: int,
+    err_console: Console,
+    show_progress: bool,
+) -> Entry:
+    """
+    Scan a path with the cache when possible, otherwise a plain scan.
+
+    Parameters
+    ----------
+    path : Path
+        The path to scan.
+    max_depth : int or None
+        Display depth for the returned tree.
+    apparent : bool
+        Whether to report apparent sizes.
+    use_cache : bool
+        Whether caching was requested.
+    rescan : bool
+        Whether to force a full rescan.
+    cache_ttl : int
+        Backstop TTL in seconds.
+    err_console : Console
+        The stderr console for progress.
+    show_progress : bool
+        Whether to display a progress spinner.
+
+    Returns
+    -------
+    Entry
+        The scanned tree.
+    """
+    progress_factory = (
+        (lambda: RichScanProgress(err_console)) if show_progress else None
+    )
+
+    if use_cache and fsevents_available():
+        logger.debug("scanning %s with cache", path)
+        store = SqliteCacheStore(default_cache_path())
+        try:
+            cached = CachedScanner(
+                store=store,
+                change_source=FseventsChangeSource(),
+                now_ns=time.time_ns,
+                ttl_ns=cache_ttl * 1_000_000_000,
+                progress_factory=progress_factory,
+            )
+            return cached.scan(
+                path, max_depth=max_depth, apparent=apparent, force=rescan
+            )
+        finally:
+            store.close()
+
+    logger.debug("scanning %s without cache", path)
+    progress = progress_factory() if progress_factory is not None else None
+    scanner = Scanner(max_depth=max_depth, apparent_size=apparent, observer=progress)
+    with progress if progress is not None else nullcontext():
+        return scanner.scan(path)

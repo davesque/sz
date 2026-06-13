@@ -60,11 +60,12 @@ class FseventsChangeSource:
         Maximum seconds to spend collecting a replay before giving up and
         requesting a full scan.
     grace : float
-        Seconds to keep pumping the run loop after ``HistoryDone`` to catch
-        events still being delivered live.
+        Seconds to keep pumping the run loop after ``HistoryDone``. Not required
+        for correctness (trailing live events are caught on the next run), just a
+        small cushion against delivery batching, so it is kept short.
     """
 
-    def __init__(self, timeout: float = 5.0, grace: float = 1.0) -> None:
+    def __init__(self, timeout: float = 5.0, grace: float = 0.3) -> None:
         self.timeout = timeout
         self.grace = grace
 
@@ -157,7 +158,7 @@ class FseventsChangeSource:
         deadline = time.monotonic() + self.timeout
         grace_until: float | None = None
         while time.monotonic() < deadline:
-            fe.CFRunLoopRunInMode(fe.kCFRunLoopDefaultMode, 0.2, False)
+            fe.CFRunLoopRunInMode(fe.kCFRunLoopDefaultMode, 0.05, False)
             if state["history_done"] and grace_until is None:
                 grace_until = time.monotonic() + self.grace
             if grace_until is not None and time.monotonic() > grace_until:

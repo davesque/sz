@@ -112,9 +112,9 @@ def test_cached_scanner_with_real_fsevents(tmp_path):
     )
 
     # After a real change, the result stays correct whether served incrementally
-    # or via the full-scan fallback.
+    # or via the full-scan fallback (so a short settle time is fine here).
     write(tmp_path / "sub" / "b.py", 40_000)
-    time.sleep(2.0)
+    time.sleep(0.5)
     assert_trees_equal(
         scanner.scan(tmp_path, max_depth=2),
         Scanner(max_depth=2).scan(tmp_path),

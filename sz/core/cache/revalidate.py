@@ -121,6 +121,7 @@ class CachedScanner:
         root: Path,
         max_depth: int | None = 1,
         apparent: bool = False,
+        force: bool = False,
     ) -> Entry:
         """
         Return a sized Entry tree for root, using the cache when possible.
@@ -133,6 +134,9 @@ class CachedScanner:
             Display depth for the returned tree.
         apparent : bool
             Whether to report apparent sizes rather than disk blocks.
+        force : bool
+            If True, skip the incremental path and run a full scan, re-anchoring
+            the baseline (the ``--rescan`` override).
 
         Returns
         -------
@@ -148,7 +152,7 @@ class CachedScanner:
             else None
         )
 
-        if self._needs_full_scan(root_str, position, baseline):
+        if force or self._needs_full_scan(root_str, position, baseline):
             return self._full_scan(root, position, max_depth, apparent)
 
         assert baseline is not None and position is not None  # narrowed by the check
