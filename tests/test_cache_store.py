@@ -264,6 +264,36 @@ def test_delete_subtree_removes_only_that_subtree(tmp_path, make_store):
     assert store.get_entry(str(root / "a.txt")) is not None
 
 
+def test_delete_subtree_spares_prefix_siblings(tmp_path, make_store):
+    store, root = populated_store(tmp_path, make_store)
+    # Names that share "sub" as a prefix but are not under it. The bytes between
+    # "/" (0x2F) and "0" (0x30) are empty, so the indexed range delete must not
+    # spill into "sub.bak", "sub-old", or "subextra".
+    for name in ("sub.bak", "sub-old", "subextra"):
+        store.upsert(
+            CacheRecord(
+                path=str(root / name),
+                parent_path=str(root),
+                name=name,
+                is_dir=False,
+                st_dev=1,
+                st_ino=1,
+                mtime_ns=0,
+                block_size=10,
+                apparent_size=10,
+                agg_block_size=10,
+                agg_apparent_size=10,
+            )
+        )
+
+    store.delete_subtree(str(root / "sub"))
+
+    assert store.get_entry(str(root / "sub")) is None
+    assert store.get_entry(str(root / "sub" / "b.py")) is None
+    for name in ("sub.bak", "sub-old", "subextra"):
+        assert store.get_entry(str(root / name)) is not None
+
+
 def test_schema_rebuild_on_version_mismatch(tmp_path, make_store):
     db = tmp_path / "cache.db"
     store = make_store(db)

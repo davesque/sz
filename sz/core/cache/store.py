@@ -115,24 +115,6 @@ class VolumeBaseline:
     baseline_time_ns: int
 
 
-def escape_like_prefix(prefix: str) -> str:
-    r"""
-    Escape LIKE wildcards in a path prefix for a subtree query.
-
-    Parameters
-    ----------
-    prefix : str
-        The literal path prefix.
-
-    Returns
-    -------
-    str
-        The prefix with ``\\``, ``%`` and ``_`` escaped (for use with
-        ``ESCAPE '\\'``).
-    """
-    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 class SqliteCacheStore:
     """
     SQLite-backed cache of scan results.
@@ -368,15 +350,23 @@ class SqliteCacheStore:
         """
         Delete a subtree within the current transaction (no commit).
 
+        Uses an indexed range over the ``path`` primary key rather than a
+        ``LIKE`` scan. Every descendant shares the ``base + "/"`` prefix, so the
+        half-open range ``[base + "/", base + "0")`` matches exactly those rows
+        (``"0"`` is the byte immediately after ``"/"``). This resolves to an
+        index range scan, making the cost logarithmic in the table size plus the
+        rows removed, rather than a full table scan on every call.
+
         Parameters
         ----------
         root_path : str
             Absolute path of the subtree root.
         """
-        prefix = escape_like_prefix(root_path.rstrip("/")) + "/%"
+        base = root_path.rstrip("/")
+        self.conn.execute("DELETE FROM entries WHERE path = ?", (root_path,))
         self.conn.execute(
-            "DELETE FROM entries WHERE path = ? OR path LIKE ? ESCAPE '\\'",
-            (root_path, prefix),
+            "DELETE FROM entries WHERE path >= ? AND path < ?",
+            (base + "/", base + "0"),
         )
 
     def recompute_aggregates(self, paths: list[str]) -> None:
